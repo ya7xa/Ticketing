@@ -7,14 +7,15 @@ import { openDb } from '../server/db.ts'
 import { hashToken, newToken } from '../server/security.ts'
 
 const N = Number(process.env.TICKETS ?? 100_000), CONNECTIONS = Number(process.env.CONNECTIONS ?? 50)
-const c = loadConfig({ LOG_LEVEL: 'silent', RATE_LIMIT: '100000000' })
+const c = loadConfig({ LOG_LEVEL: 'silent', RATE_LIMIT: '100000000', COMPANIES: 'many' })
 if (!c.DATABASE_URL) throw new Error('Set DATABASE_URL to an empty test database')
 const db = await openDb(c)
 if ((await db.query('SELECT 1 FROM users LIMIT 1')).length) throw new Error('This database is not empty. Use a separate one for load tests.')
 // Ten companies share the tickets equally, so the test covers the per-company limits too.
 await db.query(`INSERT INTO orgs (name, slug) SELECT 'Company ' || g, 'company' || g FROM generate_series(1, 10) g`)
-await db.query(`INSERT INTO users (name, email, role, org_id) SELECT 'Agent ' || g, 'agent' || g || '@example.com', 'agent', (SELECT id FROM orgs WHERE slug = 'company' || 1 + g % 10) FROM generate_series(1, 100) g`)
+await db.query(`INSERT INTO users (name, email, role, handle, password_hash, org_id) SELECT 'Agent ' || g, 'agent' || g || '@example.com', 'agent', 'agent' || g, 'x', (SELECT id FROM orgs WHERE slug = 'company' || 1 + g % 10) FROM generate_series(1, 100) g`)
 await db.query(`INSERT INTO projects (key, name, org_id) SELECT 'P' || g, 'Project ' || g, (SELECT id FROM orgs WHERE slug = 'company' || g) FROM generate_series(1, 10) g`)
+await db.query(`INSERT INTO project_members (project_id, user_id, org_id, role) SELECT p.id, u.id, p.org_id, 'owner' FROM projects p JOIN users u ON u.org_id = p.org_id`)
 await db.query(`WITH p AS (SELECT array_agg(id ORDER BY key) a, array_agg(key ORDER BY key) k, array_agg(org_id ORDER BY key) o FROM projects),
     u AS (SELECT org_id, array_agg(id) a FROM users GROUP BY org_id)
   INSERT INTO issues (org_id, project_id, key, type, title, description, status, priority, assignee_id, reporter_id, rank, created_at, updated_at, resolved_at)
@@ -36,7 +37,7 @@ const headers = { cookie: `session=${token}`, 'x-requested-with': 'app', 'conten
 console.log(`${N.toLocaleString('en')} tickets in 10 companies, ${CONNECTIONS} requests at once`)
 for (const [name, path, body] of [
   ['Board', `/api/board?project=${p.id}`], ['List', `/api/issues?project=${p.id}`], ['Search, two words', '/api/issues?q=invoice+a1'], ['Search, 1 in 5 match', '/api/issues?q=printer'],
-  ['Open a ticket', `/api/issues/${i.key}`], ['Reports', `/api/stats?project=${p.id}`], ['Create a ticket', '/api/issues', { projectId: p.id, title: 'Load test' }],
+  ['Open a ticket', `/api/issues/${i.key}`], ['Owner overview', '/api/overview'], ['Reports', `/api/stats?project=${p.id}`], ['Create a ticket', '/api/issues', { projectId: p.id, title: 'Load test' }],
 ] as [string, string, object?][]) {
   const r = await autocannon({ url: url + path, connections: CONNECTIONS, duration: 5, headers, method: body ? 'POST' : 'GET', body: body && JSON.stringify(body) })
   console.log(`${name.padEnd(22)} ${String(Math.round(r.requests.average)).padStart(6)} per second   middle ${r.latency.p50} ms   slowest 1% ${r.latency.p99} ms   errors ${r.non2xx + r.errors}`)

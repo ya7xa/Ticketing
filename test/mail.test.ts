@@ -20,9 +20,10 @@ const until = async (f: () => boolean) => { for (let i = 0; i < 100 && !f(); i++
 before(async () => {
   await new Promise<void>((r) => smtp.listen(0, '127.0.0.1', r))
   await new Promise<void>((r) => receiver.listen(0, '127.0.0.1', r))
-  s = await start({ SMTP_HOST: '127.0.0.1', SMTP_PORT: String((smtp.server.address() as AddressInfo).port), SMTP_REQUIRE_TLS: 'false', MAIL_SECRET: 'm'.repeat(32), WEBHOOK_ALLOW_PRIVATE: 'true' })
+  s = await start({ COMPANIES: 'many', SMTP_HOST: '127.0.0.1', SMTP_PORT: String((smtp.server.address() as AddressInfo).port), SMTP_REQUIRE_TLS: 'false', MAIL_SECRET: 'm'.repeat(32), WEBHOOK_ALLOW_PRIVATE: 'true' })
   sara = await s.join('Sara', 'requester')
-  stopWorker = startWorker(s.db, s.c, s.app.log)
+  await s.db.query('UPDATE orgs SET private_mail = false')
+  stopWorker = startWorker(s.db, s.c, s.app.log, s.files)
 })
 after(async () => { await stopWorker(); await s.stop(); smtp.close(() => {}); receiver.close() })
 

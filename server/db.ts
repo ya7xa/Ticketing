@@ -11,18 +11,20 @@ export interface Queryable {
 export interface Tenant extends Queryable {
   tx<T>(fn: (q: Queryable) => Promise<T>): Promise<T>
 }
-/** Queries on Db itself see every company: use them only for sign-in, platform admin and background work. */
+/** Who a request is for. The database uses it to decide which rows exist for them. */
+export interface Scope { orgId: string; id: string; role: string }
+/** Queries on Db itself see everything: use them only for sign-in, platform admin and background work. */
 export interface Db extends Tenant {
-  /** Queries limited by the database to one company. Everything done for a company goes through this. */
-  org(id: string): Tenant
+  /** Queries limited by the database to what this person may see. Everything done for a person goes through this. */
+  as(who: Scope): Tenant
   close(): Promise<void>
   kind: 'postgres' | 'embedded'
 }
 
-function enter(org?: string) {
-  if (org === undefined) return ''
-  if (!/^[0-9a-f-]{36}$/.test(org)) throw new Error('Bad company id')
-  return `SET LOCAL ROLE tadhkira_tenant; SET LOCAL app.org = '${org}';`
+function enter(who?: Scope) {
+  if (who === undefined) return ''
+  if (!/^[0-9a-f-]{36}$/.test(who.orgId) || !/^[0-9a-f-]{36}$/.test(who.id) || !/^(admin|agent|requester)$/.test(who.role)) throw new Error('Bad scope')
+  return `SET LOCAL ROLE tadhkira_tenant; SET LOCAL app.org = '${who.orgId}'; SET LOCAL app.uid = '${who.id}'; SET LOCAL app.access = '${who.role}';`
 }
 type Tx = Tenant['tx']
 const tenant = (tx: Tx): Tenant => ({ tx, query: (sql, params) => tx((q) => q.query(sql, params)) })
@@ -40,10 +42,10 @@ export async function openDb(c: Pick<Config, 'DATABASE_URL' | 'DB_POOL' | 'DATA_
 function openPostgres(url: string, max: number): Db {
   const pool = new pg.Pool({ connectionString: url, max, idleTimeoutMillis: 30_000, connectionTimeoutMillis: 5_000, statement_timeout: 15_000 })
   pool.on('error', () => {}) // a dropped idle connection is replaced on the next query
-  const tx = (org?: string): Tx => async (fn) => {
+  const tx = (who?: Scope): Tx => async (fn) => {
     const client = await pool.connect()
     try {
-      await client.query('BEGIN;' + enter(org))
+      await client.query('BEGIN;' + enter(who))
       const out = await fn({ query: async (sql, params) => (await client.query(sql, params)).rows })
       await client.query('COMMIT')
       return out
@@ -57,7 +59,7 @@ function openPostgres(url: string, max: number): Db {
   return {
     kind: 'postgres',
     query: async (sql, params) => (await pool.query(sql, params)).rows,
-    tx: tx(), org: (id) => tenant(tx(id)),
+    tx: tx(), as: (who) => tenant(tx(who)),
     close: () => pool.end(),
   }
 }
@@ -66,14 +68,14 @@ async function openEmbedded(dir: string): Promise<Db> {
   const memory = dir === 'memory://'
   if (!memory) mkdirSync(dir, { recursive: true })
   const lite = await PGlite.create({ dataDir: memory ? dir : join(dir, 'db'), parsers: { 1082: (v) => v, 20: Number } })
-  const tx = (org?: string): Tx => (fn) => lite.transaction(async (t) => {
-    if (org !== undefined) await t.exec(enter(org))
+  const tx = (who?: Scope): Tx => (fn) => lite.transaction(async (t) => {
+    if (who !== undefined) await t.exec(enter(who))
     return fn({ query: async (sql, params) => (await t.query<any>(sql, params as any[])).rows })
   })
   return {
     kind: 'embedded',
     query: async (sql, params) => (await lite.query<any>(sql, params as any[])).rows,
-    tx: tx(), org: (id) => tenant(tx(id)),
+    tx: tx(), as: (who) => tenant(tx(who)),
     close: () => lite.close(),
   }
 }

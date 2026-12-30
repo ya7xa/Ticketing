@@ -1,6 +1,7 @@
 import type { FastifyBaseLogger } from 'fastify'
 import { ImapFlow } from 'imapflow'
 import { simpleParser, type ParsedMail } from 'mailparser'
+import { newHandle } from './accounts.ts'
 import type { Config } from './config.ts'
 import type { Db } from './db.ts'
 import type { Issues } from './issues.ts'
@@ -42,23 +43,23 @@ export async function handleMail(db: Db, c: Config, issues: Issues, mail: Parsed
   const refs = [mail.inReplyTo, ...(Array.isArray(mail.references) ? mail.references : [mail.references])].filter(Boolean).join(' ')
   const ref = readMessageIds(c, refs)
   if (ref && user && ref.userId === user.id && text) {
-    await issues.comment(user, ref.key, { body: text, internal: false }, 'email')
+    await issues.comment(user, ref.key, { body: text, internal: false, files: [] }, 'email')
     return done('comment')
   }
 
   if (!user) {
     if (!c.IMAP_ACCEPT_UNKNOWN) return done('unknown sender')
     if (!org) return done('no company in the address')
-    ;[user] = await db.query(`INSERT INTO users (name, email, role, org_id) VALUES ($1, $2, 'requester', $3) RETURNING id, name, email, role, lang, org_id AS "orgId", active`,
-      [(mail.from!.value[0]!.name || from).slice(0, 100), from, org.id])
+    ;[user] = await db.query(`INSERT INTO users (name, email, role, org_id, handle) VALUES ($1, $2, 'requester', $3, $4) RETURNING id, name, email, role, lang, org_id AS "orgId", active`,
+      [(mail.from!.value[0]!.name || from).slice(0, 100), from, org.id, await newHandle(db, org.id, from)])
   }
   if (slug && org?.id !== user!.orgId) return done('sender belongs to another company')
-  const [project] = await db.org(user!.orgId).query('SELECT id FROM projects WHERE portal ORDER BY created_at LIMIT 1')
+  const [project] = await db.as(user!).query('SELECT id FROM projects WHERE portal ORDER BY created_at LIMIT 1')
   if (!project) return 'no project' // left unread, so it is picked up once a project is open to requesters
   // A forged sender can open a ticket but never acts with staff rights.
   await issues.create({ ...user!, role: 'requester' }, {
     projectId: project.id, title: (mail.subject?.trim() || text.split('\n')[0] || from).slice(0, 200), description: text,
-    type: 'request', priority: 'medium', status: 'todo', assigneeId: null, labels: [], dueDate: null,
+    type: 'request', priority: 'medium', status: 'todo', assigneeId: null, labels: [], dueDate: null, sprintId: null, points: null, checklist: [],
   })
   return done('ticket')
 }

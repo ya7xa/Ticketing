@@ -1,5 +1,5 @@
-# On your computer:   docker compose up -d --build                  -> http://localhost:3000
-# On a server:        docker compose --profile https up -d --build   -> https://DOMAIN
+# On your computer:   docker compose up -d --build   -> http://localhost:3000, test mailbox at http://localhost:8025
+# On a server:        ./start-docker.sh your-domain   -> https://your-domain
 # Settings come from .env. The start-docker scripts create one for you.
 
 x-app: &app
@@ -12,8 +12,16 @@ x-app: &app
     HOST: 0.0.0.0
     PORT: "3000"
     PROCESS: web
+    # Until you set SMTP_HOST in .env, email goes to the test mailbox container and never leaves this computer.
+    SMTP_HOST: ${SMTP_HOST:-mailbox}
+    TEST_MAILBOX_URL: http://localhost:${MAILBOX_PORT:-8025}
+    # Uploaded files: S3-style storage in the "files" container. To use AWS instead, set these four in .env.
+    S3_ENDPOINT: ${S3_ENDPOINT:-http://files:7070}
+    S3_BUCKET: ${S3_BUCKET:-tadhkira}
+    S3_ACCESS_KEY: ${S3_ACCESS_KEY:-tadhkira}
+    S3_SECRET_KEY: ${S3_SECRET_KEY:-${POSTGRES_PASSWORD}}
   volumes: [uploads:/data]
-  depends_on: { db: { condition: service_healthy } }
+  depends_on: { db: { condition: service_healthy }, files: { condition: service_started } }
   read_only: true
   tmpfs: [/tmp]
   cap_drop: [ALL]
@@ -26,11 +34,12 @@ services:
     <<: *app
     build: .
     ports: ["127.0.0.1:${HTTP_PORT:-3000}:3000"]
+    volumes: ["uploads:/data", "files:/stored-files:ro"] # the second is only read, by scripts/backup.sh
 
   worker: # email in and out, webhooks, clean-up. Run one of these.
     <<: *app
     environment: { <<: *env, PROCESS: worker }
-    depends_on: { db: { condition: service_healthy }, web: { condition: service_healthy } }
+    depends_on: { db: { condition: service_healthy }, files: { condition: service_started }, web: { condition: service_healthy } }
     healthcheck: { disable: true }
 
   db:
@@ -39,6 +48,23 @@ services:
     environment: { POSTGRES_USER: tadhkira, POSTGRES_DB: tadhkira, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}" }
     volumes: [database:/var/lib/postgresql/data]
     healthcheck: { test: ["CMD-SHELL", "pg_isready -U tadhkira"], interval: 5s, timeout: 3s, retries: 20 }
+    logging: *logs
+
+  files: # S3-style storage on this computer. Only the app can reach it, and it only ever holds encrypted files.
+    image: versity/versitygw:v1.12.0
+    restart: unless-stopped
+    command: ["--port", ":7070", "posix", "/data"]
+    environment: { ROOT_ACCESS_KEY: "${S3_ACCESS_KEY:-tadhkira}", ROOT_SECRET_KEY: "${S3_SECRET_KEY:-${POSTGRES_PASSWORD}}", VGW_KEEP_ALIVE: "true", VGW_QUIET: "true" }
+    volumes: [files:/data]
+    security_opt: ["no-new-privileges:true"]
+    logging: *logs
+
+  mailbox: # Shows every email the system sends, for trying things out. Not started on a server.
+    image: axllent/mailpit:v1.35.1
+    restart: unless-stopped
+    ports: ["127.0.0.1:${MAILBOX_PORT:-8025}:8025"]
+    environment: { MP_MAX_MESSAGES: "500" }
+    security_opt: ["no-new-privileges:true"]
     logging: *logs
 
   caddy: # HTTPS with automatic certificates
@@ -51,4 +77,4 @@ services:
     depends_on: [web]
     logging: *logs
 
-volumes: { uploads: {}, database: {}, caddy: {} }
+volumes: { uploads: {}, database: {}, files: {}, caddy: {} }

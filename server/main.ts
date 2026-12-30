@@ -7,9 +7,9 @@ import { startWorker } from './jobs.ts'
 try {
   const c = loadConfig()
   const db = await openDb(c)
-  const { app, issues } = await buildApp(db, c)
+  const { app, issues, files } = await buildApp(db, c)
   const work = c.PROCESS !== 'web'
-  const stopWorker = work ? startWorker(db, c, app.log) : async () => {}
+  const stopWorker = work ? startWorker(db, c, app.log, files) : async () => {}
   const stopInbound = work && c.IMAP_HOST ? startInbound(db, c, issues, app.log) : () => {}
   if (c.PROCESS === 'worker') app.log.info('background worker is running')
   else {

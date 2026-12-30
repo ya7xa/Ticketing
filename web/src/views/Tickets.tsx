@@ -4,16 +4,17 @@ import { api } from '../api.ts'
 import { useI18n } from '../i18n.ts'
 import { Avatar, Failed, PriorityIcon, StatusTag, TypeIcon, useApp, useData } from '../ui.tsx'
 
-export interface Filters { q: string; assignee: string; type: string; priority: string; status: string }
-export const NO_FILTERS: Filters = { q: '', assignee: '', type: '', priority: '', status: '' }
+export interface Filters { q: string; assignee: string; type: string; priority: string; status: string; sprint: string }
+export const NO_FILTERS: Filters = { q: '', assignee: '', type: '', priority: '', status: '', sprint: '' }
 
 const query = (f: Partial<Filters>, project: string, cursor?: string) =>
-  new URLSearchParams(Object.entries({ ...f, project, cursor: cursor ?? '' }).filter(([, v]) => v)).toString()
+  new URLSearchParams(Object.entries({ ...f, sprint: project ? f.sprint ?? '' : '', project, cursor: cursor ?? '' }).filter(([, v]) => v)).toString()
 
 export const isLate = (i: Issue) => !!i.dueDate && i.status !== 'done' && i.dueDate < new Intl.DateTimeFormat('en-CA').format(new Date())
 
 export function FilterBar({ f, set, status }: { f: Filters; set(f: Filters): void; status?: boolean }) {
-  const { t } = useI18n(), { boot, me, staff } = useApp()
+  const { t } = useI18n(), { boot, me, staff, project } = useApp()
+  const sprints = !!boot.projects.find((p) => p.id === project)?.sprints
   const pick = (k: keyof Filters, any: string, opts: [string, string][]) => (
     <select id={`filter-${k}`} aria-label={any} className={f[k] ? 'on' : ''} value={f[k]} onChange={(e) => set({ ...f, [k]: e.target.value })}>
       <option value="">{any}</option>{opts.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
@@ -21,12 +22,13 @@ export function FilterBar({ f, set, status }: { f: Filters; set(f: Filters): voi
   )
   return (
     <div className="filters">
+      {sprints && <div className="seg" role="group"><button aria-pressed={!f.sprint} onClick={() => set({ ...f, sprint: '' })}>{t('allTickets')}</button><button aria-pressed={f.sprint === 'active'} onClick={() => set({ ...f, sprint: 'active' })}>{t('activeSprint')}</button></div>}
       {staff && <button className={f.assignee === me.id ? 'on' : ''} aria-pressed={f.assignee === me.id} onClick={() => set({ ...f, assignee: f.assignee === me.id ? '' : me.id })}>{t('mine')}</button>}
       {staff && pick('assignee', t('anyone'), [['none', t('unassigned')], ...boot.users.filter((u) => u.role !== 'requester' && u.active).map((u): [string, string] => [u.id, u.name])])}
       {pick('type', t('anyType'), TYPES.map((v) => [v, t(v)]))}
       {pick('priority', t('anyPriority'), PRIORITIES.map((v) => [v, t(v)]))}
       {status && pick('status', t('anyStatus'), STATUSES.map((v) => [v, t(v)]))}
-      {Object.values(f).some(Boolean) && <button className="link" onClick={() => set(NO_FILTERS)}>{t('clear')}</button>}
+      {Object.values({ ...f, sprint: '' }).some(Boolean) && <button className="link" onClick={() => set({ ...NO_FILTERS, sprint: f.sprint })}>{t('clear')}</button>}
     </div>
   )
 }
@@ -35,6 +37,7 @@ export function Board({ f }: { f: Filters }) {
   const { t, err, date } = useI18n(), { boot, staff, project, toast, refresh } = useApp()
   const { status: _, ...rest } = f
   const { data, error, load, set } = useData<BoardData>('/board?' + query(rest, project))
+  const canMove = (i: Issue) => staff && !!boot.projects.find((p) => p.id === i.projectId)?.role
   const [drag, setDrag] = useState<string | null>(null)
   const [over, setOver] = useState<{ status: Status; after: string | null } | null>(null)
   if (!data) return error ? <Failed error={error} retry={load} /> : <p className="empty">{t('loading')}</p>
@@ -79,16 +82,17 @@ export function Board({ f }: { f: Filters }) {
             {over?.status === s && over.after === null && <hr />}
             {data[s].items.map((i) => (
               <div key={i.key} className="slot">
-                <a className={`card ${drag === i.key ? 'dragging' : ''}`} href={`#issue-${i.key}`} data-key={i.key} draggable={staff}
+                <a className={`card ${drag === i.key ? 'dragging' : ''}`} href={`#issue-${i.key}`} data-key={i.key} draggable={canMove(i)}
                   onDragStart={(e) => { e.dataTransfer.setData('text/plain', i.key); e.dataTransfer.effectAllowed = 'move'; setDrag(i.key) }}
                   onDragEnd={() => { setDrag(null); setOver(null) }}
                   onKeyDown={(e) => {
-                    if (!staff || !e.shiftKey || !e.key.startsWith('Arrow') || !/Left|Right/.test(e.key)) return
+                    if (!canMove(i) || !e.shiftKey || !e.key.startsWith('Arrow') || !/Left|Right/.test(e.key)) return
                     e.preventDefault()
                     step(i, (e.key === 'ArrowRight') === (document.documentElement.dir !== 'rtl') ? 1 : -1)
                   }}>
                   <span className="card-title" dir="auto">{i.title}</span>
-                  {(i.labels.length > 0 || i.dueDate) && <span className="chips">
+                  {(i.labels.length > 0 || i.dueDate || i.checklist.length > 0) && <span className="chips">
+                    {i.checklist.length > 0 && <span className="chip">{i.checklist.filter((c) => c.done).length}/{i.checklist.length}</span>}
                     {i.dueDate && <span className={`chip ${isLate(i) ? 'late' : ''}`}>{date(i.dueDate)}</span>}
                     {i.labels.map((l) => <span className="chip" key={l} dir="auto">{l}</span>)}</span>}
                   <span className="card-foot"><TypeIcon v={i.type} /><span className="key" dir="ltr">{i.key}</span><PriorityIcon v={i.priority} />

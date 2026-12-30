@@ -6,10 +6,10 @@ let s: Awaited<ReturnType<typeof start>>
 let a: Awaited<ReturnType<typeof s.follow>>, b: typeof a // admins of two companies
 let aProject = '', bProject = '', bOrg = '', aTicket: any, aFile = '', aHook = ''
 before(async () => {
-  s = await start()
+  s = await start({ COMPANIES: 'many' })
   a = await s.join('Ali', 'admin')
-  const made = (await s.admin('POST', '/api/companies', { company: 'Beta', slug: 'beta', projectKey: 'HD', projectName: 'Beta desk', adminName: 'Badr', adminEmail: 'badr@example.com' })).body
-  b = await s.follow(made.link)
+  await s.admin('POST', '/api/companies', { company: 'Beta', slug: 'beta', projectKey: 'HD', projectName: 'Beta desk', adminName: 'Badr', adminEmail: 'badr@example.com' })
+  b = await s.follow('badr@example.com')
   aProject = s.projectId
   const boot = (await b('GET', '/api/bootstrap')).body
   bProject = boot.projects[0].id
@@ -44,6 +44,9 @@ test('a company cannot change another company’s data', async () => {
   assert.equal((await b('POST', `/api/issues/${aTicket.key}/comments`, { body: 'x' })).status, 404)
   assert.equal((await b('DELETE', `/api/issues/${aTicket.key}`)).status, 404)
   assert.equal((await b('PATCH', `/api/projects/${aProject}`, { name: 'x' })).status, 404)
+  assert.equal((await b('PUT', `/api/projects/${aProject}/members/${b.id}`, { role: 'owner' })).status, 404)
+  assert.equal((await b('PUT', `/api/projects/${bProject}/members/${a.id}`, { role: 'owner' })).status, 404)
+  assert.equal((await b('DELETE', `/api/users/${a.id}`)).status, 404)
   assert.equal((await b('PATCH', `/api/users/${a.id}`, { active: false })).status, 404)
   assert.equal((await b('POST', `/api/users/${a.id}/link`)).status, 404)
   await b('DELETE', `/api/webhooks/${aHook}`)
@@ -59,12 +62,12 @@ test('both companies can use the same ticket number', async () => {
 })
 
 test('the database itself blocks a query that forgets the company', async () => {
-  const q = s.db.org(bOrg)
-  for (const t of ['issues', 'comments', 'activity', 'attachments', 'projects', 'users', 'webhooks', 'audit_log'])
+  const q = s.db.as({ orgId: bOrg, id: b.id, role: 'admin' })
+  for (const t of ['issues', 'comments', 'activity', 'attachments', 'projects', 'users', 'webhooks', 'audit_log', 'project_members', 'sprints', 'issue_people', 'notifications'])
     assert.equal((await q.query(`SELECT count(*) AS n FROM ${t} WHERE org_id <> $1`, [bOrg]))[0].n, 0, t)
   assert.equal((await q.query(`UPDATE issues SET title = 'hacked' WHERE org_id <> $1 RETURNING id`, [bOrg])).length, 0)
   await assert.rejects(q.query('INSERT INTO projects (org_id, key, name) VALUES ($1, $2, $3)', [s.orgId, 'EVIL', 'x']), /row-level security/)
-  for (const sql of ['SELECT * FROM orgs', 'SELECT token_hash FROM sessions', 'DELETE FROM audit_log', `UPDATE audit_log SET ip = ''`, 'SELECT payload FROM jobs']) await assert.rejects(q.query(sql), /permission denied/, sql)
+  for (const sql of ['SELECT * FROM orgs', 'SELECT token_hash FROM sessions', 'DELETE FROM audit_log', `UPDATE audit_log SET ip = ''`, 'SELECT payload FROM jobs', 'SELECT password_hash FROM users', 'SELECT secret FROM webhooks', 'SELECT * FROM login_codes', 'SELECT token_hash FROM password_links']) await assert.rejects(q.query(sql), /permission denied/, sql)
   // The limit ends with the request: the next plain query is not stuck in the company.
   assert.equal((await s.db.query('SELECT count(*) AS n FROM orgs'))[0].n, 2)
 })
@@ -97,13 +100,13 @@ test('a platform admin can open any company, and the company sees it in its log'
 test('logs record sign-ins, failures and admin changes, and can be searched', async () => {
   const c = s.client()
   await c('POST', '/api/login', { email: 'ali@example.com', password: 'wrong' })
-  await c('POST', '/api/login', { email: 'ali@example.com', password: PASSWORD })
+  await s.login('ali@example.com', PASSWORD, c)
   await a('PATCH', `/api/projects/${aProject}`, { portal: false })
   const actions = async (q: string) => (await a('GET', `/api/logs?${q}`)).body.items.map((l: any) => l.action)
   assert.deepEqual((await actions('group=signin')).slice(0, 2), ['login', 'login_failed'])
   assert.equal((await actions('group=admin'))[0], 'project_updated')
   assert.ok((await actions('q=ALI@')).includes('login_failed'))
-  const agent = await s.join('Agnes', 'agent', a)
+  const agent = await s.join('Agnes', 'agent', a, aProject)
   assert.equal((await agent('GET', '/api/logs')).status, 403)
   const all = (await s.admin('GET', '/api/logs')).body.items
   assert.ok(all.some((l: any) => l.company === 'Acme') && all.some((l: any) => l.company === 'Beta'))

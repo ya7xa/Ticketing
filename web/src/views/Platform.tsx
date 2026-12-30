@@ -2,15 +2,15 @@ import { useEffect, useState } from 'react'
 import { LOG_GROUPS, type Company, type LogEntry } from '../../../shared/constants.ts'
 import { api } from '../api.ts'
 import { useI18n, type Key } from '../i18n.ts'
-import { CopyBox, Failed, Field, useApp, useData, useSubmit } from '../ui.tsx'
+import { Failed, Field, useApp, useData, useSubmit } from '../ui.tsx'
 
 const toSlug = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30)
 
 export function Companies() {
-  const { t, err, date } = useI18n(), { boot, toast, reload, go } = useApp()
+  const { t, err, date } = useI18n(), { toast, reload, go } = useApp()
   const { data, error, load } = useData<Company[]>('/companies')
   const blank = { company: '', slug: '', projectName: '', projectKey: '', adminName: '', adminEmail: '', lang: 'en' }
-  const [d, set] = useState(blank), [adding, setAdding] = useState(false), [made, setMade] = useState<{ link: string; mailed: boolean } | null>(null), [off, setOff] = useState<Company | null>(null)
+  const [d, set] = useState(blank), [adding, setAdding] = useState(false), [made, setMade] = useState<{ email: string } | null>(null), [off, setOff] = useState<Company | null>(null)
   const on = (k: keyof typeof blank) => (e: { target: { value: string } }) => set({ ...d, [k]: e.target.value })
   const f = useSubmit(async () => { setMade(await api.post('/companies', d)); set(blank); setAdding(false); await load() })
   const act = async (fn: () => Promise<unknown>) => { try { await fn(); await load() } catch (e) { toast(err(e), true) } }
@@ -31,14 +31,14 @@ export function Companies() {
       {f.error && <p className="error" role="alert">{f.error}</p>}
       <div className="row"><button className="primary" disabled={f.busy}>{t('addCompany')}</button><button type="button" onClick={() => setAdding(false)}>{t('cancel')}</button></div>
     </form>}
-    {made && <div className="notice"><p>{t('linkReady')} {made.mailed && t('linkMailed')}</p><CopyBox value={made.link} /></div>}
+    {made && <div className="notice">{t('inviteSent')} {made.email}</div>}
     {off && <div className="confirm" role="alertdialog" aria-label={t('switchOff')}><span>{off.name}: {t('switchOffSure')}</span>
       <button className="danger" onClick={() => { void act(() => api.patch(`/companies/${off.id}`, { active: false })); setOff(null) }}>{t('switchOff')}</button><button autoFocus onClick={() => setOff(null)}>{t('cancel')}</button></div>}
     <div className="table"><table><thead><tr><th>{t('company')}</th><th className="opt">{t('shortName')}</th><th className="num">{t('people')}</th><th className="num">{t('tickets')}</th><th className="opt">{t('created')}</th><th>{t('status')}</th><th /></tr></thead><tbody>
       {data.map((c) => <tr key={c.id} className={c.active ? '' : 'faded'}><td dir="auto"><b>{c.name}</b></td><td className="opt" dir="ltr">{c.slug}</td><td className="num">{c.users.toLocaleString('en')}</td><td className="num">{c.tickets.toLocaleString('en')}</td>
         <td className="opt nowrap">{date(c.createdAt)}</td><td>{t(c.active ? 'active' : 'off')}</td>
-        <td className="actions">{boot.features.integrations && <><button className="link" onClick={() => open(c)}>{t('openCompany')}</button>
-          <button className="link" onClick={() => (c.active ? setOff(c) : act(() => api.patch(`/companies/${c.id}`, { active: true })))}>{t(c.active ? 'switchOff' : 'switchOn')}</button></>}</td></tr>)}
+        <td className="actions"><button className="link" onClick={() => open(c)}>{t('openCompany')}</button>
+          <button className="link" onClick={() => (c.active ? setOff(c) : act(() => api.patch(`/companies/${c.id}`, { active: true })))}>{t(c.active ? 'switchOff' : 'switchOn')}</button></td></tr>)}
     </tbody></table></div>
   </>
 }

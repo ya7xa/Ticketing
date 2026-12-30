@@ -15,8 +15,9 @@ after(() => s.stop())
 const make = async (who: any, title: string, extra = {}) => (await who('POST', '/api/issues', { projectId: s.projectId, title, ...extra })).body
 
 test('setup works once only', async () => {
-  const r = await s.client()('POST', '/api/setup', { name: 'X', email: 'x@example.com', password: PASSWORD, company: 'X', slug: 'xx', projectKey: 'XX', projectName: 'X' })
-  assert.equal(r.status, 403)
+  const c = s.client()
+  assert.equal((await c('POST', '/api/setup/code', { email: 'x@example.com' })).status, 403)
+  assert.equal((await c('POST', '/api/setup', { name: 'X', email: 'x@example.com', password: PASSWORD, company: 'X', slug: 'xx', projectKey: 'XX', projectName: 'X', challenge: 'a'.repeat(64), code: '000000' })).status, 403)
 })
 
 test('signed-out visitors get nothing', async () => {
@@ -32,8 +33,7 @@ test('writes without the app header are refused (CSRF)', async () => {
 })
 
 test('session cookie is HttpOnly and SameSite, and only its hash is stored', async () => {
-  const c = s.client()
-  const r = await c('POST', '/api/login', { email: 'AMAL@example.com', password: PASSWORD })
+  const c = await s.login('amal@example.com'), r = c.result
   assert.match(String(r.headers['set-cookie']), /HttpOnly; SameSite=Lax/)
   const token = c.cookie().split('=')[1]
   assert.equal((await s.db.query('SELECT 1 FROM sessions WHERE token_hash = $1', [token])).length, 0)
@@ -58,7 +58,9 @@ test('requesters see only their own tickets and never internal notes', async () 
   assert.equal((await sara('PATCH', `/api/issues/${t.key}`, { version: 1, title: 'x' })).status, 403)
   assert.equal((await sara('POST', `/api/issues/${t.key}/move`, { status: 'done', afterKey: null })).status, 403)
   assert.equal((await sara('GET', '/api/stats')).status, 403)
-  assert.ok((await sara('GET', '/api/bootstrap')).body.users.every((u: any) => !u.email))
+  const seen = (await sara('GET', '/api/bootstrap')).body
+  assert.ok(seen.users.every((u: any) => !u.email))
+  assert.ok(!seen.users.some((u: any) => u.name === 'Omar'), 'requesters do not see each other')
 })
 
 test('requesters cannot use projects that are not open to them', async () => {
@@ -68,7 +70,7 @@ test('requesters cannot use projects that are not open to them', async () => {
 })
 
 test('agents cannot use admin functions', async () => {
-  for (const [m, u, b] of [['POST', '/api/users', { name: 'a', email: 'a@b.co', role: 'admin' }], ['PATCH', `/api/users/${agent.id}`, { role: 'admin' }], ['POST', '/api/projects', { key: 'ZZ', name: 'z' }], ['GET', '/api/webhooks'], ['DELETE', '/api/issues/HD-1']] as const)
+  for (const [m, u, b] of [['POST', '/api/users', { name: 'a', email: 'a@b.co', role: 'admin' }], ['PATCH', `/api/users/${agent.id}`, { role: 'admin' }], ['POST', '/api/projects', { key: 'ZZ', name: 'z' }], ['GET', '/api/webhooks'], ['GET', '/api/settings'], ['GET', '/api/logs'], ['DELETE', `/api/users/${sara.id}`]] as const)
     assert.equal((await agent(m, u, b)).status, 403, u)
 })
 
@@ -83,6 +85,7 @@ test('two people editing at once: the second is told, not overwritten', async ()
 
 test('board order survives moves, including many into the same gap', async () => {
   const p = (await s.admin('POST', '/api/projects', { key: 'ORD', name: 'Order' })).body.id
+  await s.admin('PUT', `/api/projects/${p}/members/${agent.id}`, { role: 'member' })
   const k: string[] = []
   for (const n of ['a', 'b', 'c']) k.unshift((await agent('POST', '/api/issues', { projectId: p, title: n })).body.key)
   const order = async (st = 'todo') => (await agent('GET', `/api/board?project=${p}`)).body[st].items.map((i: any) => i.key)
@@ -113,7 +116,7 @@ test('list pages do not skip or repeat; search works in Arabic', async () => {
     cursor = r.next
   } while (cursor)
   assert.equal(seen.length, new Set(seen).size)
-  assert.equal(seen.length, (await s.db.query('SELECT count(*) AS n FROM issues'))[0].n)
+  assert.equal(seen.length, (await s.db.query(`SELECT count(*) AS n FROM issues`))[0].n)
   const t = await make(agent, 'الطابعة لا تعمل')
   assert.deepEqual((await agent('GET', `/api/issues?q=${encodeURIComponent('الطاب')}`)).body.items.map((i: any) => i.key), [t.key])
   assert.equal((await agent('GET', `/api/issues?q=${encodeURIComponent("' OR 1=1 -- & | !")}`)).status, 200)
@@ -149,12 +152,15 @@ test('switching someone off ends their session; the last admin is protected', as
   assert.equal((await x('GET', '/api/issues')).status, 200)
   await s.admin('PATCH', `/api/users/${x.id}`, { active: false })
   assert.equal((await x('GET', '/api/issues')).status, 401)
-  assert.equal((await s.admin('PATCH', `/api/users/${boss.id}`, { role: 'agent' })).body.error, 'last_admin')
+  assert.equal((await s.admin('PATCH', `/api/users/${boss.id}`, { role: 'agent' })).status, 200)
+  assert.equal((await s.admin('PATCH', `/api/users/${s.adminId}`, { role: 'agent' })).body.error, 'last_admin')
+  await s.admin('PATCH', `/api/users/${boss.id}`, { role: 'admin' })
 })
 
 test('password links work once', async () => {
-  const link = (await s.admin('POST', `/api/users/${omar.id}/link`)).body.link
-  const token = link.split('#reset-')[1]
+  const answer = (await s.admin('POST', `/api/users/${omar.id}/link`)).body
+  assert.deepEqual(answer, { email: 'omar@example.com' }, 'the admin never sees the link')
+  const token = await s.linkFor('omar@example.com')
   assert.equal((await s.client()('POST', '/api/reset', { token, password: 'short' })).status, 400)
   assert.equal((await s.client()('POST', '/api/reset', { token, password: PASSWORD })).status, 200)
   assert.equal((await s.client()('POST', '/api/reset', { token, password: PASSWORD })).body.error, 'link_expired')

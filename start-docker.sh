@@ -12,7 +12,11 @@ if [ ! -f .env ]; then
     if [ $# -gt 0 ]; then echo "DOMAIN=$1"; echo "PUBLIC_URL=https://$1"; echo "SETUP_TOKEN=$(secret)"; echo "TRUST_PROXY=true"; fi; } >> .env
 fi
 if grep -q '^DOMAIN=.' .env; then
-  docker compose --profile https up -d --build --wait
+  if ! grep -q '^SMTP_HOST=.' .env; then
+    echo "Fill in the SMTP lines in .env first: sign-in codes and invitations are sent by email. Then run this again."
+    exit 1
+  fi
+  docker compose --profile https up -d --build --wait --scale mailbox=0
   echo "Ready at $(grep '^PUBLIC_URL=https' .env | tail -1 | cut -d= -f2)"
   echo "Your setup token for the first page is in .env (SETUP_TOKEN)."
 else

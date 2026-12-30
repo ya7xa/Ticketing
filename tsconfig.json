@@ -5,5 +5,6 @@
     "allowImportingTsExtensions": true, "erasableSyntaxOnly": true, "verbatimModuleSyntax": true,
     "types": ["node", "vite/client"]
   },
+  "exclude": ["web/src/preview.ts", "web/src/backend.ts", "web/dist"],
   "include": ["server", "shared", "web", "test", "scripts"]
 }

@@ -1,11 +1,11 @@
 import { Bug, ChevronDown, ChevronUp, ChevronsUp, Equal, Inbox, SquareCheck, Zap } from 'lucide-react'
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import type { Bootstrap, IssueType, Me, Priority, Status, User } from '../../shared/constants.ts'
-import { api, backend } from './api.ts'
+import { api } from './api.ts'
 import { useI18n } from './i18n.ts'
 
 export interface AppState {
-  boot: Bootstrap; me: Me; staff: boolean; project: string; tick: number
+  boot: Bootstrap; me: Me; staff: boolean; project: string; user(id: string | null | undefined): User | undefined; tick: number
   refresh(): void; reload(): Promise<void>; toast(text: string, bad?: boolean): void; go(hash: string): void
 }
 export const AppContext = createContext<AppState>(null!)
@@ -32,8 +32,7 @@ export function useData<T>(path: string | null) {
     const again = () => { if (!document.hidden) void load() }
     const timer = setInterval(again, 20_000)
     document.addEventListener('visibilitychange', again)
-    const off = backend.subscribe?.(again)
-    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', again); off?.(); seq.current++ }
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', again); seq.current++ }
   }, [load])
   return { data: state.data, error: state.error, load, set: (data: T) => { seq.current++; set({ path, data, error: null }) } }
 }
@@ -64,9 +63,9 @@ export function TypeIcon({ v }: { v: IssueType }) { const { t } = useI18n(), I =
 export function PriorityIcon({ v }: { v: Priority }) { const { t } = useI18n(), I = PRIO[v]; return <I className={`pr ${v}`} size={17} strokeWidth={2.6} role="img" aria-label={t(v)} /> }
 export function StatusTag({ v }: { v: Status }) { const { t } = useI18n(); return <span className={`tag st-${v}`}>{t(v)}</span> }
 
-export function Avatar({ user, size = 26 }: { user?: User | null; size?: number }) {
+export function Avatar({ user, size = 26 }: { user?: Pick<User, 'id' | 'name' | 'deleted'> | null; size?: number }) {
   const { t } = useI18n()
-  const label = user?.name ?? t('unassigned')
+  const label = user ? (user.deleted ? t('deletedPerson') : user.name) : t('unassigned')
   const initials = user ? user.name.split(/\s+/).slice(0, 2).map((w) => [...w][0]).join('').toUpperCase() : ''
   const tone = user ? [...user.id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 997, 7) % 6 : 'none'
   return <span className={`avatar tone-${tone}`} style={{ width: size, height: size, fontSize: size * 0.4 }} title={label} aria-label={label} role="img">{initials}</span>
@@ -91,6 +90,34 @@ export function Failed({ error, retry }: { error: unknown; retry(): void }) {
   const { t, err } = useI18n()
   return <div className="empty"><p>{err(error)}</p><button onClick={retry}>{t('retry')}</button></div>
 }
+
+/** Shows typed text with links, lists, **bold**, `code` and @mentions. It builds elements, never HTML, so nothing typed can run. */
+export function Rich({ text, people = [] }: { text: string; people?: User[] }) {
+  const inline = (s: string) => s.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`|https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]،؛؟]|(?<![\p{L}\p{N}.@])@[a-z0-9][a-z0-9._-]*[a-z0-9])/giu).map((p, i) => {
+    if (i % 2 === 0) return p
+    if (p.startsWith('**')) return <b key={i}>{p.slice(2, -2)}</b>
+    if (p.startsWith('`')) return <code key={i} dir="ltr">{p.slice(1, -1)}</code>
+    if (p.startsWith('@')) { const u = people.find((x) => x.handle === p.slice(1).toLowerCase()); return u ? <span key={i} className="mention" title={p}>@{u.name}</span> : p }
+    return <a key={i} href={p} target="_blank" rel="noopener noreferrer nofollow" dir="ltr">{p}</a>
+  })
+  const out: ReactNode[] = [], lines = text.split('\n')
+  for (let i = 0; i < lines.length; ) {
+    const list = /^\s*[-*•]\s+/
+    if (list.test(lines[i]!)) {
+      const items = []
+      while (i < lines.length && list.test(lines[i]!)) items.push(lines[i++]!.replace(list, ''))
+      out.push(<ul key={i} dir="auto">{items.map((x, k) => <li key={k} dir="auto">{inline(x)}</li>)}</ul>)
+    } else {
+      const from = i
+      while (i < lines.length && !list.test(lines[i]!)) i++
+      const block = lines.slice(from, i).join('\n').replace(/^\n+|\n+$/g, '')
+      if (block) out.push(<p key={i} dir="auto">{inline(block)}</p>)
+    }
+  }
+  return <div className="prose">{out}</div>
+}
+
+export const fileSize = (n: number) => (n < 1024 ** 2 ? `${Math.ceil(n / 1024)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`)
 
 export function CopyBox({ value }: { value: string }) {
   const { t } = useI18n(), [ok, setOk] = useState(false)

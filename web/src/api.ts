@@ -1,4 +1,7 @@
-import { ApiError, type Backend } from './backend.ts'
+export class ApiError extends Error {
+  code: string
+  constructor(code: string) { super(code); this.code = code }
+}
 
 async function send(method: string, path: string, init: RequestInit) {
   let r: Response
@@ -11,17 +14,14 @@ async function send(method: string, path: string, init: RequestInit) {
   if (!r.ok) throw new ApiError(data.error ?? 'server_error')
   return data
 }
+const json = (method: string, path: string, body?: unknown) =>
+  send(method, path, body === undefined ? {} : { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } })
 
-const http: Backend = {
-  call: (method, path, body) => send(method, path, body === undefined ? {} : { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }),
-  upload: (path, file) => { const f = new FormData(); f.append('file', file); return send('POST', path, { body: f }) },
-}
-
-export const isPreview = import.meta.env.MODE === 'preview'
-export const backend: Backend = isPreview ? (await import('./preview.ts')).backend : http
 export const api = {
-  get: <T,>(p: string) => backend.call<T>('GET', p),
-  post: <T = any,>(p: string, b: unknown = {}) => backend.call<T>('POST', p, b),
-  patch: <T = any,>(p: string, b: unknown) => backend.call<T>('PATCH', p, b),
-  del: (p: string) => backend.call('DELETE', p),
+  get: <T,>(p: string): Promise<T> => json('GET', p),
+  post: <T = any,>(p: string, b: unknown = {}): Promise<T> => json('POST', p, b),
+  put: <T = any,>(p: string, b: unknown = {}): Promise<T> => json('PUT', p, b),
+  patch: <T = any,>(p: string, b: unknown): Promise<T> => json('PATCH', p, b),
+  del: (p: string) => json('DELETE', p),
+  upload: <T = any,>(p: string, file: File): Promise<T> => { const f = new FormData(); f.append('file', file); return send('POST', p, { body: f }) },
 }

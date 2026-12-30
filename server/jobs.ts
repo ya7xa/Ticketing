@@ -6,6 +6,7 @@ import nodemailer from 'nodemailer'
 import type { FastifyBaseLogger } from 'fastify'
 import type { Config } from './config.ts'
 import type { Db, Queryable } from './db.ts'
+import type { Files } from './files.ts'
 import { sign } from './security.ts'
 
 export interface Mail { to: string; subject: string; text: string; messageId?: string; references?: string }
@@ -17,7 +18,7 @@ export async function enqueue(q: Queryable, kind: 'mail' | 'webhook', payload: o
 
 const MAX_ATTEMPTS = 8
 
-export function startWorker(db: Db, c: Config, log: FastifyBaseLogger) {
+export function startWorker(db: Db, c: Config, log: FastifyBaseLogger, files: Files) {
   const mailer = c.SMTP_HOST
     ? nodemailer.createTransport({
         host: c.SMTP_HOST, port: c.SMTP_PORT, secure: c.SMTP_SECURE, requireTLS: !c.SMTP_SECURE && c.SMTP_REQUIRE_TLS,
@@ -29,8 +30,8 @@ export function startWorker(db: Db, c: Config, log: FastifyBaseLogger) {
 
   async function run(job: { kind: string; payload: any }) {
     if (job.kind === 'mail') {
-      if (!mailer) throw new Error('SMTP is not configured')
       const m = job.payload as Mail
+      if (!mailer) return void console.log(`\n--- email to ${m.to} (SMTP_HOST is not set, so it is shown here)\n${m.subject}\n\n${m.text}---\n`)
       await mailer.sendMail({
         from: { name: c.APP_NAME, address: c.MAIL_FROM }, to: m.to, subject: m.subject, text: m.text,
         messageId: m.messageId, references: m.references, headers: { 'Auto-Submitted': 'auto-generated' },
@@ -82,6 +83,10 @@ export function startWorker(db: Db, c: Config, log: FastifyBaseLogger) {
   const cleanup = setInterval(() => {
     Promise.all([
       db.query('DELETE FROM sessions WHERE expires_at < now()'),
+      db.query(`DELETE FROM login_codes WHERE created_at < now() - interval '1 day'`),
+      db.query(`DELETE FROM notifications WHERE created_at < now() - interval '180 days'`),
+      db.query(`DELETE FROM users WHERE self_registered AND pending AND created_at < now() - interval '7 days'`), // never confirmed their email
+      db.query(`DELETE FROM attachments WHERE pending AND created_at < now() - interval '1 day' RETURNING id, store`).then((l) => Promise.all(l.map((f) => files.remove(f.id, f.store)))),
       db.query('DELETE FROM password_links WHERE expires_at < now()'),
       db.query(`DELETE FROM inbound_seen WHERE seen_at < now() - interval '90 days'`),
       db.query('DELETE FROM audit_log WHERE created_at < now() - make_interval(days => $1)', [c.LOG_DAYS]),
